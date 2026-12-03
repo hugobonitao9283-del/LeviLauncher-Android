@@ -12,22 +12,6 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
-      - name: Stub do Discord SDK
-        run: |
-          mkdir -p app/libs /tmp/stub/src/com/discord/socialsdk /tmp/stub/classes /tmp/stub/aar
-          cat > /tmp/stub/src/com/discord/socialsdk/DiscordSocialSdkInit.java <<'JAVA'
-          package com.discord.socialsdk;
-          public final class DiscordSocialSdkInit {
-              private DiscordSocialSdkInit() {}
-              public static void setEngineActivity(Object activity) {}
-          }
-          JAVA
-          javac --release 8 -d /tmp/stub/classes /tmp/stub/src/com/discord/socialsdk/DiscordSocialSdkInit.java
-          (cd /tmp/stub/classes && jar cf /tmp/stub/aar/classes.jar .)
-          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.discord.socialsdk"/>' > /tmp/stub/aar/AndroidManifest.xml
-          : > /tmp/stub/aar/R.txt
-          (cd /tmp/stub/aar && zip -qr "$GITHUB_WORKSPACE/app/libs/discord_partner_sdk.aar" .)
-
       - name: google-services.json de mentira
         run: |
           cat > app/google-services.json <<'JSON'
@@ -76,6 +60,67 @@ jobs:
         with:
           ndk-version: r28c
           link-to-sdk: true
+
+      - name: Stub do Discord SDK (Java + biblioteca nativa)
+        run: |
+          set -e
+          mkdir -p app/libs /tmp/stub/src/com/discord/socialsdk /tmp/stub/classes /tmp/stub/aar/jni/arm64-v8a
+          cat > /tmp/stub/src/com/discord/socialsdk/DiscordSocialSdkInit.java <<'JAVA'
+          package com.discord.socialsdk;
+          public final class DiscordSocialSdkInit {
+              private DiscordSocialSdkInit() {}
+              public static void setEngineActivity(Object activity) {}
+          }
+          JAVA
+          javac --release 8 -d /tmp/stub/classes /tmp/stub/src/com/discord/socialsdk/DiscordSocialSdkInit.java
+          (cd /tmp/stub/classes && jar cf /tmp/stub/aar/classes.jar .)
+          # libgxcore.so exige estas funcoes do Discord para carregar: gera versoes vazias
+          readelf --dyn-syms -W app/src/main/jniLibs/arm64-v8a/libgxcore.so \
+            | awk '$7=="UND" && $8 ~ /^Discord/ {print $8}' | sort -u > /tmp/stub/symbols.txt
+          echo "simbolos do Discord: $(wc -l < /tmp/stub/symbols.txt)"
+          awk '{print "void " $1 "(void) {}"}' /tmp/stub/symbols.txt > /tmp/stub/stub.c
+          CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang"
+          "$CC" -shared -fPIC -Wl,-soname,libdiscord_partner_sdk.so \
+            -o /tmp/stub/aar/jni/arm64-v8a/libdiscord_partner_sdk.so /tmp/stub/stub.c
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.discord.socialsdk"/>' > /tmp/stub/aar/AndroidManifest.xml
+          : > /tmp/stub/aar/R.txt
+          (cd /tmp/stub/aar && zip -qr "$GITHUB_WORKSPACE/app/libs/discord_partner_sdk.aar" .)
+          unzip -l app/libs/discord_partner_sdk.aar
+
+      - name: Marca Lume
+        run: |
+          cat > /tmp/brand.py <<'PY'
+          import glob, os, re, shutil
+          res = 'app/src/main/res'
+          # nome do app em todos os idiomas
+          for f in glob.glob(res + '/values*/strings.xml'):
+              t = open(f, encoding='utf-8').read()
+              t = t.replace('<string name="app_name">LeviLauncher</string>',
+                            '<string name="app_name">Lume Client</string>')
+              open(f, 'w', encoding='utf-8').write(t)
+          # cores: verde vira roxo
+          cores = {
+              '#10B981': '#A855F7', '#059669': '#7E3AF2', '#34D399': '#C084FC',
+              '#047857': '#6D28D9', '#E8F5E9': '#F1E8FF', '#F1F8E9': '#F6F0FF',
+              '#F8FFF0': '#FBF8FF', '#1A3A2A': '#2A1A3A',
+          }
+          for f in glob.glob(res + '/**/*.xml', recursive=True):
+              t = open(f, encoding='utf-8').read()
+              n = t
+              for a, b in cores.items():
+                  n = re.sub(re.escape(a), b, n, flags=re.I)
+              if n != t:
+                  open(f, 'w', encoding='utf-8').write(n)
+          # logo
+          if os.path.exists('lume_logo.png'):
+              shutil.copy('lume_logo.png', res + '/drawable/ic_leaf_logo.png')
+              print('logo trocado')
+          else:
+              print('lume_logo.png nao encontrado, logo mantido')
+          PY
+          python3 /tmp/brand.py
+          # patches futuros (lume/patches/*.py), se existirem
+          for f in lume/patches/*.py; do [ -f "$f" ] && python3 "$f"; done || true
 
       - name: Compilar APK debug
         run: |
